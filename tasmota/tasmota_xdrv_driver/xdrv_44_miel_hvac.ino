@@ -1971,6 +1971,7 @@ miel_hvac_cmnd_setairdirection(void)
 	}
 	case MIEL_HVAC_SETTINGS_AIRDIRECTION_OFF:
 		miel_hvac_isee_off(sc, update);
+						  
 		break;
 	}
 
@@ -2711,12 +2712,19 @@ miel_hvac_input_sensor(struct miel_hvac_softc *sc,
 		MqttPublishSensor();
 }
 
+static const char *
+miel_hvac_temp_step(const struct miel_hvac_softc *sc)
+{
+	return sc->sc_temp_type ? "0.5" : "1";
+}
+
 static void
 miel_hvac_input_data(struct miel_hvac_softc *sc,
 	const void *buf, size_t len)
 {
 	const struct miel_hvac_data *d;
 
+	const bool had_half_step = sc->sc_temp_type;
 	miel_hvac_log_bytes(sc, "data", buf, len);
 	if (len < sizeof(*d))
 	{
@@ -2801,6 +2809,10 @@ miel_hvac_input_data(struct miel_hvac_softc *sc,
 		miel_hvac_data_response(sc, d);
 		break;
 	}
+
+	/* MQTT discovery may precede the first extended temperature frame. */
+	if (!had_half_step && sc->sc_temp_type)
+		miel_hvac_hass_discovery(sc);
 }
 
 static void
@@ -3086,6 +3098,7 @@ miel_hvac_apply_airdirection(struct miel_hvac_softc *sc, uint8_t dir)
 	}
 	case MIEL_HVAC_SETTINGS_AIRDIRECTION_OFF:
 		miel_hvac_isee_off(sc, update);
+						  
 		break;
 	}
 
@@ -5424,7 +5437,7 @@ miel_hvac_web_panel(struct miel_hvac_softc *sc)
 
 	/* per-page JS state, then the shared helpers */
 	WSContentSend_P(PSTR("<script>var hvct=%s,hvcs=%s,hvcl=%d,hvch=%d;</script>"),
-		tbuf, sc->sc_temp_type ? "0.5" : "1", tlo, thi);
+		tbuf, miel_hvac_temp_step(sc), tlo, thi);
 	WSContentSend_P(miel_hvac_web_script);
 
 	/* Mode */
@@ -5450,7 +5463,7 @@ miel_hvac_web_panel(struct miel_hvac_softc *sc)
 		"<button class='hp-b' onclick='hvtb(hvcs)'>+</button></div>"
 		"<input type='range' id='hvtr' min='%d' max='%d' step='%s' value='%s' "
 		"onchange='hvsl(this.value)'></div>"),
-		tbuf, tlo, thi, sc->sc_temp_type ? "0.5" : "1", tbuf);
+		tbuf, tlo, thi, miel_hvac_temp_step(sc), tbuf);
 
 	/* Fan speed — numbered speeds are capped to the fan count reported by
 	 * the C9 Base Capabilities response, same as the HA discovery
@@ -5504,7 +5517,7 @@ miel_hvac_web_panel(struct miel_hvac_softc *sc)
 	 * real CN105 position-change request is positively rejected by read-back.
 	 * I-See remains separately gated as before. */
 	if (sc->sc_has_widevane)
-	{
+	{			
 		uint8_t vhcur = wv_isee ? MIEL_HVAC_SETTINGS_WIDEVANE_ISEE
 			: (set->widevane & MIEL_HVAC_SETTINGS_WIDEVANE_MASK);
 
@@ -6115,13 +6128,14 @@ miel_hvac_hass_discovery(struct miel_hvac_softc *sc)
 		"\"temperature_state_template\":\"{{value_json.MiElHVAC.SetTemperature}}\","
 		"\"temperature_command_topic\":\"%s\","
 		"\"temperature_unit\":\"%c\","
-		"\"precision\":0.5,\"temp_step\":0.5,"
+		"\"precision\":%s,\"temp_step\":%s,"
 		"\"min_temp\":%d,\"max_temp\":%d,"
 		"\"modes\":[\"off\",\"heat\",\"dry\",\"cool\",\"fan_only\",\"auto\"],"
 		"\"mode_state_topic\":\"~SENSOR\","
 		"\"mode_state_template\":\"{{value_json.MiElHVAC.HAMode}}\","
 		"\"mode_command_topic\":\""),
 		base_topic, object_id, cmnd_topic, TempUnit(),
+		miel_hvac_temp_step(sc), miel_hvac_temp_step(sc),
 		MIEL_HVAC_SETTINGS_TEMP_MIN, MIEL_HVAC_SETTINGS_TEMP_MAX);
 
 	GetTopic_P(cmnd_topic, CMND, TasmotaGlobal.mqtt_topic, PSTR(D_CMND_MIEL_HVAC_SETHAMODE));
